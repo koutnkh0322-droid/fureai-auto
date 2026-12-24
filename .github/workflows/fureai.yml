@@ -1,4 +1,4 @@
-name: ふれあいネット自動予約
+name: ふれあいネット空き通知
 
 on:
   schedule:
@@ -8,18 +8,13 @@ on:
     - cron: "5 22 * * *"
   workflow_dispatch:
     inputs:
-      mode:
-        description: "動かし方"
-        type: choice
-        default: config
-        options:
-          - config    # config.yml の dry_run に従う
-          - check     # ログインせずに空きだけ確認
-          - dry       # ログインして予約確認画面の手前まで（確定しない）
-          - reserve   # 予約まで
+      test_mail:
+        description: "通知メールのテストだけする"
+        type: boolean
+        default: false
 
 permissions:
-  contents: write   # 予約済みの記録（state/booked.json）を保存するため
+  contents: write   # 知らせた空きの記録（state/notified.json）を保存するため
 
 concurrency:
   group: fureai
@@ -44,23 +39,20 @@ jobs:
 
       - name: Run
         env:
-          RUN_MODE: ${{ github.event.inputs.mode != 'config' && github.event.inputs.mode || '' }}
-          FUREAI_ID: ${{ secrets.FUREAI_ID }}
-          FUREAI_PASSWORD: ${{ secrets.FUREAI_PASSWORD }}
-          FUREAI_SECURITY_NO: ${{ secrets.FUREAI_SECURITY_NO }}
+          TEST_MAIL: ${{ github.event.inputs.test_mail }}
           MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
           MAIL_APP_PASSWORD: ${{ secrets.MAIL_APP_PASSWORD }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
         run: python fureai.py
 
-      - name: 予約済みの記録を保存
+      - name: 知らせた空きの記録を保存
         if: always()
         run: |
-          if ! git diff --quiet -- state/booked.json; then
+          if [ -n "$(git status --porcelain -- state/)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add state/booked.json
-            git commit -m "予約済みの記録を更新"
+            git add state/
+            git commit -m "知らせた空きの記録を更新"
             git push
           fi
 
