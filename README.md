@@ -27,7 +27,16 @@
 
    メールの Secrets がなくても動きます。ふれあいネットの利用者番号・パスワード（`FUREAI_ID` など）は使いません。登録してあれば削除して大丈夫です。
 
-3. `config.yml` に館名・施設名・日付・時間帯を書く（スマホからでも鉛筆マークで編集できます）。
+3. 調べる施設・日付・時間帯を、**設定画面**（下）で選んで保存する。
+
+## 設定画面（スマホで選ぶ）
+
+`picker/index.html` が設定画面です。等々力・富士見テニスコート、高津スポーツセンター・とどろきアリーナ・カルッツかわさきの半面から、コート・日付・時間帯を選んで保存すると、このリポジトリの `watch.json` に書き込まれます。
+
+- 初回だけ、リポジトリ名（持ち主/fureai-auto）と、細かい権限のアクセストークンを入れます。トークンはその端末のブラウザにだけ保存されます。
+- **トークンの作り方:** GitHub の Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token。Repository access は「Only select repositories」で fureai-auto だけ、Repository permissions の **Contents** を **Read and write** にします（ほかは触らない）。期限は 90 日などに。
+- トークンはチャットやファイルに書かないでください。なくしたら作り直せば大丈夫です。
+- 選んだコートのどれか1つでも空けば知らせます。コートと日付を増やすほど1回の確認に時間がかかり、サイトの負担も増えます。
 
 ## 試し運転
 

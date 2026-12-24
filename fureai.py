@@ -33,10 +33,11 @@ BASE = "https://www.fureai-net.city.kawasaki.jp/sp/"
 JST = dt.timezone(dt.timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent
 STATE_FILE = ROOT / "state" / "notified.json"
+WATCH_FILE = ROOT / "watch.json"  # 設定画面が書き込む「調べる予定」
 ARTIFACTS = ROOT / "artifacts"
 
 # サーバーに負担をかけないよう、画面を進めるたびに少し待つ（秒）
-STEP_WAIT = 2.0
+STEP_WAIT = 1.5
 
 
 class FlowError(Exception):
@@ -90,9 +91,22 @@ def click_text(page: Page, text: str) -> None:
     check_error_page(page)
 
 
+def _move(page: Page, name: str) -> bool:
+    loc = page.get_by_role("link", name=name, exact=True)
+    if loc.count() == 0:
+        return False
+    with page.expect_navigation(wait_until="domcontentloaded"):
+        loc.first.click()
+    pause()
+    return True
+
+
 def click_list_item(page: Page, wanted: str) -> None:
-    """館・施設の一覧から名前で選ぶ。10件ずつなので「次へ」をたどる。"""
+    """館・施設の一覧から名前で選ぶ。10件ずつなので、先頭まで戻ってから「次へ」をたどる。"""
     target = norm(wanted)
+    for _ in range(5):
+        if not _move(page, "前へ"):
+            break
     for _ in range(10):
         for link in page.locator("main a").all():
             if norm(link.inner_text()) == target:
@@ -101,20 +115,20 @@ def click_list_item(page: Page, wanted: str) -> None:
                 pause()
                 check_error_page(page)
                 return
-        nxt = page.get_by_role("link", name="次へ", exact=True)
-        if nxt.count() == 0:
+        if not _move(page, "次へ"):
             break
-        with page.expect_navigation(wait_until="domcontentloaded"):
-            nxt.first.click()
-        pause()
     names = [norm(a.inner_text()) for a in page.locator("main a").all()]
     raise FlowError(f"一覧に「{wanted}」がありません。見つかったもの: {names}")
 
 
 # ---------------------------------------------------------------- 各ステップ
 
-def open_vacancy_for(page: Page, t: dict, day: dt.date) -> None:
-    """トップ → 施設空き状況 → 施設から → 館 → 施設 → 日付 → 空き状況。"""
+def at_date_page(page: Page) -> bool:
+    return "期間設定" in page.title()
+
+
+def open_building(page: Page, t: dict) -> None:
+    """トップ → 施設空き状況 → 施設から → 館。施設が1つだけの館は、ここで日付画面になる。"""
     page.goto(BASE, wait_until="domcontentloaded")
     pause()
     if "メニュー" not in page.title():
@@ -126,8 +140,22 @@ def open_vacancy_for(page: Page, t: dict, day: dt.date) -> None:
     page.locator("main input[type=text], main input:not([type])").first.fill(keyword)
     click_text(page, "検索")
     click_list_item(page, t["building"])
-    click_list_item(page, t["facility"])
 
+
+def open_facility(page: Page, t: dict, facility: str, from_list: bool) -> None:
+    """施設を選んで日付画面まで進む。from_list=True なら今いる施設一覧から選ぶ。"""
+    if not from_list:
+        open_building(page, t)
+        if at_date_page(page):  # 施設が1つだけの館
+            return
+    click_list_item(page, facility)
+    if not at_date_page(page):
+        snap(page, "facility")
+        raise FlowError(f"日付の画面になりません（タイトル: {page.title()}）")
+
+
+def search_date(page: Page, day: dt.date) -> None:
+    """日付画面で日付を入れて検索し、空き状況の画面にする。"""
     sels = page.locator("main select")
     if sels.count() < 3:
         snap(page, "date")
@@ -164,6 +192,11 @@ def wanted_free(rows: list[tuple[str, bool]], wanted: list[str]) -> list[str]:
     if not wanted_n:
         return free
     return [label for label in free if any(label.startswith(w) for w in wanted_n)]
+
+
+def pretty_slot(label: str) -> str:
+    """'1400' -> '14:00'。午前などはそのまま。"""
+    return f"{int(label[:2])}:{label[2:]}" if re.fullmatch(r"\d{4}", label) else label
 
 
 # ---------------------------------------------------------------- 通知
@@ -259,38 +292,61 @@ def main() -> int:
         page = ctx.new_page()
         page.set_default_timeout(30_000)
 
-        for t in cfg.get("targets") or []:
-            for d in t.get("dates") or []:
-                day = d if isinstance(d, dt.date) else dt.date.fromisoformat(str(d))
-                if day < today:
-                    continue
-                key = f"{t['building']}|{t['facility']}|{day.isoformat()}"
-                log(f"▶ {t.get('name', '')} {t['building']} {t['facility']} {day}")
-                try:
-                    open_vacancy_for(page, t, day)
-                    rows = read_slots(page)
-                    log("  空き: " + ", ".join(f"{l}{'○' if ok else '×'}" for l, ok in rows))
-                    free = wanted_free(rows, [str(s) for s in t.get("slots") or []])
-                    before = set(state.get(key, []))
-                    new = free if notify_repeat else [s for s in free if s not in before]
-                    if new:
-                        wd = "月火水木金土日"[day.weekday()]
-                        found.append(
-                            f"{t['building']} {t['facility']}  {day.month}/{day.day}({wd})  {', '.join(new)}"
-                        )
-                    elif free:
-                        log("  空きはあるが、前に知らせたものと同じ")
-                    else:
-                        log("  希望の時間帯に空きなし")
-                    # 今空いている枠を記録（埋まった枠は消えるので、また空いたら知らせる）
-                    state[key] = free
-                except (FlowError, PWTimeout) as e:
-                    snap(page, "error")
-                    log(f"  失敗: {e}")
-                    errors.append(f"{t['building']} {t['facility']} {day}: {e}")
-                finally:
-                    ctx.clear_cookies()
-                    pause()
+        fails = 0  # 続けて失敗した回数。サイトに届かないときに何十回も試さないため
+        targets = list(cfg.get("targets") or [])
+        if WATCH_FILE.exists():
+            targets += json.loads(WATCH_FILE.read_text(encoding="utf-8")).get("targets") or []
+        for t in targets:
+            if fails >= 3:
+                break
+            facilities = t.get("facilities") or ([t["facility"]] if t.get("facility") else [])
+            days = sorted(
+                {d if isinstance(d, dt.date) else dt.date.fromisoformat(str(d)) for d in t.get("dates") or []}
+            )
+            days = [d for d in days if d >= today]
+            wanted = [str(s) for s in t.get("slots") or []]
+            if not facilities or not days:
+                continue
+            log(f"■ {t.get('name', '')} {t['building']}（{len(facilities)}施設 × {len(days)}日）")
+            at_list = False  # 施設一覧の画面にいるか
+            for fac in facilities:
+                if fails >= 3:
+                    break
+                ready = False  # この施設の日付画面にいるか
+                for day in days:
+                    if fails >= 3:
+                        errors.append("続けて3回失敗したので、残りは調べずに終えました")
+                        break
+                    key = f"{t['building']}|{fac}|{day.isoformat()}"
+                    try:
+                        if not ready:
+                            open_facility(page, t, fac, from_list=at_list)
+                            ready, at_list = True, False
+                        search_date(page, day)
+                        rows = read_slots(page)
+                        log(f"  {norm(fac)} {day}: " + ", ".join(f"{l}{'○' if ok else '×'}" for l, ok in rows))
+                        free = wanted_free(rows, wanted)
+                        before = set(state.get(key, []))
+                        new = free if notify_repeat else [x for x in free if x not in before]
+                        for slot in new:
+                            found.append((t["building"], day, slot, norm(fac)))
+                        state[key] = free  # 今空いている枠（埋まれば消え、また空けば知らせる）
+                        click_text(page, "もどる")  # 日付画面へ
+                        fails = 0
+                    except (FlowError, PWTimeout) as e:
+                        snap(page, "error")
+                        log(f"  失敗: {norm(fac)} {day}: {e}")
+                        errors.append(f"{t['building']} {norm(fac)} {day}: {e}")
+                        ready = at_list = False
+                        fails += 1
+                        ctx.clear_cookies()
+                if ready:
+                    try:
+                        click_text(page, "もどる")  # 施設一覧へ（施設が1つの館では館一覧へ）
+                        at_list = "施設選択" in page.title()
+                    except (FlowError, PWTimeout):
+                        at_list = False
+            ctx.clear_cookies()
         browser.close()
 
     # 過ぎた日の記録は消す
@@ -299,9 +355,16 @@ def main() -> int:
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     if found:
-        body = "希望の時間帯に空きがあります。予約はふれあいネットでご自身でどうぞ。\n\n"
-        body += "\n".join(found)
-        body += "\n\nふれあいネット（スマホ画面）: " + BASE
+        body = "希望の時間帯に空きがあります。予約はふれあいネットでご自身でどうぞ。\n"
+        groups: dict[tuple, dict[str, list[str]]] = {}
+        for b, day, slot, fac in found:
+            groups.setdefault((b, day), {}).setdefault(slot, []).append(fac)
+        for (b, day), slots in sorted(groups.items(), key=lambda x: (x[0][1], x[0][0])):
+            wd = "月火水木金土日"[day.weekday()]
+            body += f"\n{b} {day.month}/{day.day}({wd})\n"
+            for slot, facs in slots.items():
+                body += f"  {pretty_slot(slot)} → {'、'.join(facs)}\n"
+        body += "\nふれあいネット（スマホ画面）: " + BASE
         if errors:
             body += "\n\n調べられなかったもの:\n" + "\n".join(errors)
         notify("ふれあいネット: 空きがあります", body)
