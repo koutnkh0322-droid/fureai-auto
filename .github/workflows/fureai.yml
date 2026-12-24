@@ -8,8 +8,8 @@ on:
     - cron: "5 22 * * *"
   workflow_dispatch:
     inputs:
-      test_mail:
-        description: "通知メールのテストだけする"
+      test_notify:
+        description: "通知のテストだけする（ntfy とメールに試しの通知を送る）"
         type: boolean
         default: false
 
@@ -39,7 +39,8 @@ jobs:
 
       - name: Run
         env:
-          TEST_MAIL: ${{ github.event.inputs.test_mail }}
+          TEST_NOTIFY: ${{ github.event.inputs.test_notify }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
           MAIL_APP_PASSWORD: ${{ secrets.MAIL_APP_PASSWORD }}
           MAIL_TO: ${{ secrets.MAIL_TO }}

@@ -2,13 +2,13 @@
 
 予約はしません。ログインもしません。誰でも見られる「施設空き状況」の画面だけを、
 スマートフォン画面 (https://www.fureai-net.city.kawasaki.jp/sp/) で人と同じ順番にたどり、
-希望の時間帯が空いていたらメールで知らせます。
+希望の時間帯が空いていたら ntfy（スマホのプッシュ通知）とメールで知らせます。
 
 このサイトはURLを直接開くと「不正な画面遷移」エラーになるため、毎回トップから画面を進めます。
 
 使い方:
     python fureai.py             # config.yml の設定で実行
-    python fureai.py --test-mail # 通知メールが届くかだけ試す
+    python fureai.py --test      # 通知が届くかだけ試す
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import smtplib
 import sys
 import time
 import unicodedata
+import urllib.request
 from email.mime.text import MIMEText
 from pathlib import Path
 
@@ -167,12 +168,40 @@ def wanted_free(rows: list[tuple[str, bool]], wanted: list[str]) -> list[str]:
 
 # ---------------------------------------------------------------- 通知
 
-def notify(subject: str, body: str) -> bool:
-    user = os.environ.get("MAIL_USERNAME")
-    pw = os.environ.get("MAIL_APP_PASSWORD")
-    to = os.environ.get("MAIL_TO") or user
+def notify_ntfy(subject: str, body: str, urgent: bool) -> bool:
+    """ntfy（スマホのプッシュ通知アプリ）へ送る。NTFY_TOPIC が未設定なら何もしない。"""
+    topic = os.environ.get("NTFY_TOPIC", "").strip()
+    if not topic:
+        log("（NTFY_TOPIC が未設定なので、ntfy には送りません）")
+        return False
+    server = (os.environ.get("NTFY_SERVER") or "https://ntfy.sh").rstrip("/")
+    payload = {
+        "topic": topic,
+        "title": subject,
+        "message": body,
+        "tags": ["bell"] if urgent else ["warning"],
+        "priority": 4 if urgent else 3,
+        "click": BASE,
+    }
+    req = urllib.request.Request(
+        server + "/",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as r:
+        r.read()
+    log(f"ntfy に通知しました: {subject}")
+    return True
+
+
+def notify_mail(subject: str, body: str) -> bool:
+    """Gmail で送る。MAIL_USERNAME / MAIL_APP_PASSWORD が未設定なら何もしない。"""
+    user = os.environ.get("MAIL_USERNAME", "").strip()
+    pw = os.environ.get("MAIL_APP_PASSWORD", "").strip()
+    to = os.environ.get("MAIL_TO", "").strip() or user
     if not user or not pw:
-        log("（MAIL_USERNAME / MAIL_APP_PASSWORD が未設定なので、メールは送れません）")
+        log("（メールの Secrets が未設定なので、メールは送りません）")
         return False
     msg = MIMEText(body, "plain", "utf-8")
     msg["Subject"] = subject
@@ -185,16 +214,29 @@ def notify(subject: str, body: str) -> bool:
     return True
 
 
+def notify(subject: str, body: str, urgent: bool = True) -> bool:
+    """設定されている通知先すべてに送る。1つでも届けば True。"""
+    sent = False
+    for fn in (lambda: notify_ntfy(subject, body, urgent), lambda: notify_mail(subject, body)):
+        try:
+            sent = fn() or sent
+        except Exception as e:  # noqa: BLE001  片方が失敗しても、もう片方は送る
+            log(f"  通知に失敗: {e}")
+    if not sent:
+        log("どこにも通知できませんでした（Secrets の NTFY_TOPIC を確認してください）")
+    return sent
+
+
 # ---------------------------------------------------------------- main
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=str(ROOT / "config.yml"))
-    ap.add_argument("--test-mail", action="store_true")
+    ap.add_argument("--test", action="store_true")
     args = ap.parse_args()
 
-    if args.test_mail or os.environ.get("TEST_MAIL") == "true":
-        ok = notify("ふれあいネット: 通知のテスト", "このメールが届けば、空きの通知も届きます。")
+    if args.test or os.environ.get("TEST_NOTIFY") == "true":
+        ok = notify("ふれあいネット: 通知のテスト", "これが届けば、空きの通知も届きます。")
         return 0 if ok else 1
 
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8")) or {}
@@ -264,7 +306,7 @@ def main() -> int:
             body += "\n\n調べられなかったもの:\n" + "\n".join(errors)
         notify("ふれあいネット: 空きがあります", body)
     elif errors:
-        notify("ふれあいネット: 空きを調べられませんでした", "\n".join(errors))
+        notify("ふれあいネット: 空きを調べられませんでした", "\n".join(errors), urgent=False)
     log(f"おわり（新しい空き {len(found)} 件、エラー {len(errors)} 件）")
     return 1 if errors and not found else 0
 
