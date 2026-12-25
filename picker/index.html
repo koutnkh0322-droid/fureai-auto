@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://api.github.com; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>ふれあいネット 空き通知の設定</title>
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#f4f6f2,#111613);--card:light-dark(#fff,#1a211d);--ink:light-dark(#18211c,#e6ece8);--sub:light-dark(#5b6b62,#9fb0a6);--line:light-dark(#dbe3dd,#2c3731);--main:#1f6b4d;--main-ink:#fff;--accent:#e0662e;--chip:light-dark(#eef3ef,#232d27)}
@@ -19,7 +19,7 @@ h2{font-size:17px;margin:0 0 10px}
 label.f{display:block;font-size:14px;color:var(--sub);margin:12px 0 4px}
 input,select{font:inherit;font-size:16px;width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
 button{font:inherit;font-size:15px;min-height:44px;padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
-button.pri{background:var(--main);border-color:var(--main);color:var(--main-ink);font-weight:600}
+button.pri,a.btn.pri{display:inline-flex;align-items:center;text-decoration:none;background:var(--main);border-color:var(--main);color:var(--main-ink);font-weight:600}
 button.del{color:var(--accent);border-color:transparent;background:none;min-height:36px;padding:4px 8px}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
@@ -54,30 +54,15 @@ ol{padding-left:20px;margin:6px 0}ol li{margin:4px 0;font-size:14px}
 <main>
 
 <section id="setup">
-  <h2>GitHub との接続</h2>
-  <label class="f" for="repo">リポジトリ（持ち主/名前）</label>
+  <h2>送り先</h2>
+  <label class="f" for="repo">予定を送る GitHub リポジトリ（持ち主/名前）</label>
   <input id="repo" placeholder="例: yourname/fureai-auto" autocomplete="off" autocapitalize="off" spellcheck="false">
-  <label class="f" for="tok">アクセストークン</label>
-  <input id="tok" type="password" placeholder="github_pat_…" autocomplete="off" spellcheck="false">
-  <div class="row" style="margin-top:12px">
-    <button class="pri" id="connect">接続して読み込む</button>
-    <button id="forget">この端末から消す</button>
-  </div>
-  <p class="note">トークンはこの端末のブラウザにだけ保存され、GitHub 以外には送りません。</p>
-  <details>
-    <summary class="note">トークンの作り方</summary>
-    <ol>
-      <li>GitHub の Settings → Developer settings → Personal access tokens → <b>Fine-grained tokens</b> → Generate new token</li>
-      <li>Expiration は<b>必ず期限を付ける</b>（90 days など。切れたら作り直して貼り直せばOK）。Repository access は <b>Only select repositories</b> で fureai-auto だけ選ぶ</li>
-      <li>Permissions → Repository permissions の <b>Contents</b> を <b>Read and write</b> に（ほかはそのまま）</li>
-      <li>できたトークンをコピーして、上の欄に貼る</li>
-    </ol>
-  </details>
+  <p class="note">最初に一度入れれば、この端末に覚えておきます。パスワードやトークンは使いません。保存すると GitHub の送信画面が開くので、そこで送信すると予定が書き換わります。</p>
 </section>
 
 <section>
   <h2>調べる予定</h2>
-  <div id="list"><p class="empty">読み込むとここに出ます。</p></div>
+  <div id="list"></div>
 </section>
 
 <section id="add">
@@ -113,24 +98,24 @@ ol{padding-left:20px;margin:6px 0}ol li{margin:4px 0;font-size:14px}
 </main>
 
 <div id="bar"><div class="in">
-  <span id="msg">まだ保存していません</span>
-  <button class="pri" id="save">保存</button>
+  <span id="msg">保存を押すと GitHub で送信画面が開きます</span>
+  <a class="btn pri" id="save" href="#" rel="noopener">保存</a>
 </div></div>
 
 <script>
 {
 const CATALOG = [
-  {building:"等々力テニスコート", keyword:"等々力テニ", sport:"テニス",
+  {key:"todoroki_tennis", building:"等々力テニスコート", keyword:"等々力テニ", sport:"テニス",
    facilities:[1,2,3,4,5,6,7,8,9,10].map(n=>"等々力テニス場"+zen(n)),
    slots:["0900","1200","1400","1600","1830"]},
-  {building:"富士見テニスコート", keyword:"富士見テニ", sport:"テニス",
+  {key:"fujimi_tennis", building:"富士見テニスコート", keyword:"富士見テニ", sport:"テニス",
    facilities:[1,2,3,4,5,6,7,8,9,10,11,12].map(n=>"富士見テニス場"+zen(n)),
    slots:["0900","1100","1300","1500","1700","1830"]},
-  {building:"高津スポーツセンター", keyword:"高津スポー", sport:"体育室（半面）",
+  {key:"takatsu", building:"高津スポーツセンター", keyword:"高津スポー", sport:"体育室（半面）",
    facilities:["大体育室半面Ａ","大体育室半面Ｂ"], slots:["午前","午後１","午後２","夜間"]},
-  {building:"とどろきアリーナ", keyword:"とどろきア", sport:"サブアリーナ（半面）",
+  {key:"todoroki_arena", building:"とどろきアリーナ", keyword:"とどろきア", sport:"サブアリーナ（半面）",
    facilities:["サブアリーナ半面Ａ","サブアリーナ半面Ｂ"], slots:["午前","午後１","午後２","夜間"]},
-  {building:"カルッツかわさき", keyword:"カルッツか", sport:"大体育室（半面）",
+  {key:"kaluzz", building:"カルッツかわさき", keyword:"カルッツか", sport:"大体育室（半面）",
    facilities:["大体育室（半面Ａ）","大体育室（半面Ｂ）"], slots:["午前","午後１","午後２","夜間"]},
 ];
 function zen(n){return String(n).replace(/[0-9]/g,d=>String.fromCharCode(d.charCodeAt(0)+0xFEE0))}
@@ -142,60 +127,26 @@ const WD="日月火水木金土";
 const todayStr=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`};
 const fmtDay=s=>{const [y,m,d]=s.split("-").map(Number);const w=new Date(y,m-1,d).getDay();return `${m}/${d}(${WD[w]})`};
 
-let store={};try{store=JSON.parse(localStorage.getItem("fureai.picker")||"{}")}catch(e){}
-const saveStore=()=>{try{localStorage.setItem("fureai.picker",JSON.stringify(store))}catch(e){}};
-$("repo").value=store.repo||"";$("tok").value=store.token||"";
-
-let watch={targets:[]}, sha=null, dirty=false, loaded=false;
+let store={};try{store=JSON.parse(localStorage.getItem("fureai.picker2")||"{}")}catch(e){}
+const saveStore=()=>{try{localStorage.setItem("fureai.picker2",JSON.stringify(store))}catch(e){}};
+$("repo").value=store.repo||"";
+let watch={targets:Array.isArray(store.targets)?store.targets:[]};
 let cur={b:0,facs:new Set(),days:new Set(),slots:new Set()};
 
 function setMsg(t,k){$("msg").textContent=t;$("msg").dataset.k=k||""}
+function persist(){store.targets=watch.targets;store.repo=($("repo").value||"").trim();saveStore();updateLink()}
 
-async function gh(method,body){
-  const repo=($("repo").value||"").trim(), tok=($("tok").value||"").trim();
-  if(!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("リポジトリは「持ち主/名前」の形で入れてください");
-  if(!tok) throw new Error("トークンを入れてください");
-  const r=await fetch(`https://api.github.com/repos/${repo}/contents/watch.json`,{
-    method, headers:{"Accept":"application/vnd.github+json","Authorization":"Bearer "+tok,"X-GitHub-Api-Version":"2022-11-28"},
-    body: body?JSON.stringify(body):undefined, cache:"no-store"});
-  return r;
+// 送る内容は短い形にする（施設はキー、コートは番号）。受け取る側（apply_watch.py）が元に戻す
+function payload(){
+  return {v:1,t:watch.targets.map(x=>{const c=CATALOG.find(c=>c.building===x.building);
+    return {b:c.key,f:x.facilities.map(f=>c.facilities.indexOf(f)+1),d:x.dates,s:x.slots}})};
 }
-const b64e=s=>{const b=new TextEncoder().encode(s);let x="";b.forEach(c=>x+=String.fromCharCode(c));return btoa(x)};
-const b64d=s=>new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g,"")),c=>c.charCodeAt(0)));
-
-async function load(){
-  setMsg("読み込み中…");
-  try{
-    const r=await gh("GET");
-    if(r.status===404){watch={targets:[]};sha=null}
-    else if(r.ok){const j=await r.json();sha=j.sha;watch=JSON.parse(b64d(j.content));if(!Array.isArray(watch.targets))watch.targets=[]}
-    else if(r.status===401) throw new Error("トークンが使えません（期限切れか、貼り間違い）");
-    else if(r.status===403) throw new Error("このトークンでは読めません（権限を確認）");
-    else throw new Error("読み込めませんでした（"+r.status+"）");
-    store.repo=$("repo").value.trim();store.token=$("tok").value.trim();saveStore();
-    loaded=true;dirty=false;pruneOld();renderList();setMsg("読み込みました","ok");
-    $("setup").querySelector("details").open=false;
-  }catch(e){setMsg(e.message,"ng")}
-}
-
-async function save(){
-  if(!loaded){setMsg("先に「接続して読み込む」を押してください","ng");return}
-  setMsg("保存中…");
-  try{
-    // 保存の直前に最新の sha を取り直す
-    const g=await gh("GET"); if(g.ok){sha=(await g.json()).sha} else if(g.status===404){sha=null}
-    const text=JSON.stringify(watch,null,2)+"\n";
-    const body={message:"空き通知の予定を更新（設定画面から）",content:b64e(text)}; if(sha)body.sha=sha;
-    const r=await gh("PUT",body);
-    if(!r.ok){
-      if(r.status===401) throw new Error("トークンが使えません（期限切れか、貼り間違い）");
-      if(r.status===403||r.status===404) throw new Error("このトークンでは保存できません（Contents を Read and write に）");
-      if(r.status===409) throw new Error("ほかで更新されていました。もう一度読み込んでください");
-      throw new Error("保存できませんでした（"+r.status+"）");
-    }
-    sha=(await r.json()).content.sha; dirty=false;
-    setMsg("保存しました。次の定時実行から使われます","ok");
-  }catch(e){setMsg(e.message,"ng")}
+function updateLink(){
+  const a=$("save"), repo=($("repo").value||"").trim();
+  if(!/^[\w.-]+\/[\w.-]+$/.test(repo)){a.href="#";a.dataset.ok="";return}
+  const body="設定画面から送った「調べる予定」です。このまま送信してください。\n\n```json\n"+JSON.stringify(payload())+"\n```\n";
+  a.href=`https://github.com/${repo}/issues/new?title=${encodeURIComponent("空き通知の予定（設定画面から）")}&body=${encodeURIComponent(body)}`;
+  a.dataset.ok="1";
 }
 
 function pruneOld(){
@@ -206,7 +157,7 @@ function pruneOld(){
 
 function renderList(){
   const el=$("list");
-  if(!watch.targets.length){el.innerHTML='<p class="empty">まだありません。下で追加してください。</p>';return}
+  if(!watch.targets.length){el.innerHTML='<p class="empty">まだありません。下で追加してください。</p><p class="note">この画面で最後に作った内容を表示しています（この端末だけ）。</p>';return}
   let checks=0;
   el.innerHTML=watch.targets.map((x,i)=>{
     const c=CATALOG.find(c=>c.building===x.building);
@@ -217,8 +168,8 @@ function renderList(){
       <div>${esc(facTxt)}</div>
       <div>${x.dates.map(d=>esc(fmtDay(d))).join("・")}</div>
       <div>${(x.slots.length?x.slots.map(pretty).join("・"):"全部の時間帯")}</div></div>`}).join("")
-    +`<p class="note">1回の確認で ${checks} 件見ます（およそ ${Math.max(1,Math.round(checks*4/60))} 分）。多いほどサイトに負担がかかるので、日付は必要な分だけにしてください。</p>`;
-  el.querySelectorAll(".del").forEach(b=>b.onclick=()=>{watch.targets.splice(+b.dataset.i,1);dirty=true;renderList();setMsg("保存していない変更があります")});
+    +`<p class="note">1回の確認で ${checks} 件見ます（およそ ${Math.max(1,Math.round(checks*4/60))} 分）。多いほどサイトに負担がかかるので、日付は必要な分だけにしてください。この画面で最後に作った内容です（この端末だけに保存）。</p>`;
+  el.querySelectorAll(".del").forEach(b=>b.onclick=()=>{watch.targets.splice(+b.dataset.i,1);persist();renderList();setMsg("変更しました。保存を押して送ってください")});
 }
 
 const facLabel=f=>han(f).replace(/^(等々力|富士見)テニス場/,"コート").replace(/^(大体育室|サブアリーナ)/,"").replace(/[（）]/g,"");
@@ -251,17 +202,17 @@ $("addItem").onclick=()=>{
   if(!cur.slots.size){m.textContent="時間帯を1つ以上選んでください";return}
   watch.targets.push({name:c.sport, building:c.building, keyword:c.keyword,
     facilities:c.facilities.filter(f=>cur.facs.has(f)), dates:[...cur.days].sort(), slots:c.slots.filter(s=>cur.slots.has(s))});
-  cur.days.clear();cur.facs.clear();cur.slots.clear();dirty=true;
-  m.textContent="追加しました。下の「保存」で反映されます";
-  renderForm();renderList();setMsg("保存していない変更があります");
+  cur.days.clear();cur.facs.clear();cur.slots.clear();persist();
+  m.textContent="追加しました。下の「保存」を押して送ってください";
+  renderForm();renderList();setMsg("変更しました。保存を押して送ってください");
 };
-$("connect").onclick=load;
-$("save").onclick=save;
-$("forget").onclick=()=>{try{localStorage.removeItem("fureai.picker")}catch(e){};store={};$("tok").value="";setMsg("この端末からトークンを消しました")};
-addEventListener("beforeunload",e=>{if(dirty){e.preventDefault();e.returnValue=""}});
+$("repo").oninput=persist;
+$("save").onclick=e=>{
+  if(!$("save").dataset.ok){e.preventDefault();setMsg("先に上の「送り先」にリポジトリを入れてください","ng");$("repo").focus();return}
+  setMsg("GitHub の画面で「Submit new issue」（送信）を押すと反映されます","ok");
+};
 
-renderForm();
-if(store.repo&&store.token) load();
+pruneOld();persist();renderForm();renderList();
 }
 </script>
 </body>
