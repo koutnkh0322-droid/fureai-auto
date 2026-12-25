@@ -33,7 +33,6 @@ BASE = "https://www.fureai-net.city.kawasaki.jp/sp/"
 JST = dt.timezone(dt.timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent
 STATE_FILE = ROOT / "state" / "notified.json"
-WATCH_FILE = ROOT / "watch.json"  # 設定画面が書き込む「調べる予定」
 ARTIFACTS = ROOT / "artifacts"
 
 # サーバーに負担をかけないよう、画面を進めるたびに少し待つ（秒）
@@ -294,8 +293,6 @@ def main() -> int:
 
         fails = 0  # 続けて失敗した回数。サイトに届かないときに何十回も試さないため
         targets = list(cfg.get("targets") or [])
-        if WATCH_FILE.exists():
-            targets += json.loads(WATCH_FILE.read_text(encoding="utf-8")).get("targets") or []
         for t in targets:
             if fails >= 3:
                 break
