@@ -1,17 +1,51 @@
 # ふれあいネット 空き通知の設定
-# スマホなら GitHub アプリ / ブラウザでこのファイルを開き、鉛筆マークで編集→Commit すれば反映されます。
 # 予約はしません。希望の時間帯が空いていたらスマホ（ntfy）に知らせるだけです。
+# チャットで伝えると Claude がここを書き換えます。
 
 # false: 同じ空きは1回だけ知らせる（いったん埋まって、また空いたらもう一度知らせる）
 # true : 空いている間は毎回知らせる
 notify_every_time: false
 
-# 調べる予定（施設・日付・時間帯）。チャットで伝えると Claude がここを書き換えます。
-# 自分で書くときは下の例の形で足してください。選んだコートのどれか1つでも空けば知らせます。
-targets: []
-  # - name: テニス
-  #   building: 等々力テニスコート       # 館名（ふれあいネットの表示どおり）
-  #   keyword: 等々力テニ                # 施設名検索に入れる言葉（全角5文字まで）
-  #   facilities: [等々力テニス場１, 等々力テニス場２]   # どれか1つ空けば知らせる
-  #   dates: [2027-01-16]
-  #   slots: ["1400", "1600"]            # 体育室は "午前" "午後１" "午後２" "夜間"
+# 調べる期間。毎朝の実行日から数えます。
+# 5日後 〜 1か月後（来月の同じ日。12/25 に動けば 12/30〜1/25）
+range:
+  from_days: 5
+  to_months: 1
+
+# 調べる施設と時間帯
+#   weekday_slots: 平日に見る時間帯 / weekend_slots: 土日に見る時間帯（all = 全部、書かない = 見ない）
+#   holiday_as: 平日の祝日を weekend（土日扱い）か weekday（平日扱い）か
+targets:
+  - name: テニス
+    building: 等々力テニスコート
+    facilities: all
+    facility_match: テニス場          # 等々力テニス場１〜１０ の全コート
+    weekday_slots: ["1830"]
+    weekend_slots: all
+    holiday_as: weekend
+
+  - name: テニス
+    building: 富士見テニスコート
+    facilities: all
+    facility_match: テニス場          # 富士見テニス場１〜１２ の全コート（クラブハウス関係者室は除く）
+    weekday_slots: ["1830"]
+    weekend_slots: all
+    holiday_as: weekend
+
+  - name: 体育館
+    building: 高津スポーツセンター
+    facilities: [大体育室半面Ａ, 大体育室半面Ｂ]
+    weekday_slots: [夜間]
+    holiday_as: weekday
+
+  - name: 体育館
+    building: とどろきアリーナ
+    facilities: [サブアリーナ半面Ａ, サブアリーナ半面Ｂ]
+    weekday_slots: [夜間]
+    holiday_as: weekday
+
+  - name: 体育館
+    building: カルッツかわさき
+    facilities: [大体育室（半面Ａ）, 大体育室（半面Ｂ）]
+    weekday_slots: [夜間]
+    holiday_as: weekday

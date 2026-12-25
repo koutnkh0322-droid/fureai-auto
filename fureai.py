@@ -1,10 +1,14 @@
 """ふれあいネット（川崎市公共施設利用予約システム）の空き確認と通知。
 
-予約はしません。ログインもしません。誰でも見られる「施設空き状況」の画面だけを、
-スマートフォン画面 (https://www.fureai-net.city.kawasaki.jp/sp/) で人と同じ順番にたどり、
+予約はしません。ログインもしません。誰でも見られる空き状況だけを、
+パソコン用画面 (https://www.fureai-net.city.kawasaki.jp/web/) の「予約 → 複合検索」でたどり、
 希望の時間帯が空いていたら ntfy（スマホのプッシュ通知）とメールで知らせます。
 
-このサイトはURLを直接開くと「不正な画面遷移」エラーになるため、毎回トップから画面を進めます。
+複合検索の結果は「1施設 × 1週間」の表なので、1画面で7日分が見られます。
+「次の施設」「次の週」「前の週」で表を切り替え、ジグザグにたどって画面の数を減らします。
+このサイトはURLを直接開くとエラーになるため、毎回トップから画面を進めます。
+
+調べる日付は毎回の実行日から決めます（既定は5日後〜1か月後）。
 
 使い方:
     python fureai.py             # config.yml の設定で実行
@@ -14,8 +18,10 @@
 from __future__ import annotations
 
 import argparse
+import calendar
 import datetime as dt
 import json
+import math
 import os
 import re
 import smtplib
@@ -29,7 +35,8 @@ from pathlib import Path
 import yaml
 from playwright.sync_api import Page, TimeoutError as PWTimeout, sync_playwright
 
-BASE = "https://www.fureai-net.city.kawasaki.jp/sp/"
+TOP = "https://www.fureai-net.city.kawasaki.jp/web/"
+BASE = "https://www.fureai-net.city.kawasaki.jp/sp/"  # 通知を押したとき開くスマホ画面
 JST = dt.timezone(dt.timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent
 STATE_FILE = ROOT / "state" / "notified.json"
@@ -38,19 +45,115 @@ ARTIFACTS = ROOT / "artifacts"
 # サーバーに負担をかけないよう、画面を進めるたびに少し待つ（秒）
 STEP_WAIT = 1.5
 
+# 祝日（内閣府の発表どおり。振替休日を含む）。新システムに変わる2027年3月以降も一応入れておく。
+HOLIDAYS = {
+    "2026-11-03", "2026-11-23",
+    "2027-01-01", "2027-01-11", "2027-02-11", "2027-02-23", "2027-03-21", "2027-03-22",
+    "2027-04-29", "2027-05-03", "2027-05-04", "2027-05-05", "2027-07-19", "2027-08-11",
+    "2027-09-20", "2027-09-23", "2027-10-11", "2027-11-03", "2027-11-23",
+}
+HOLIDAYS_KNOWN_UNTIL = dt.date(2027, 12, 31)
 
 class FlowError(Exception):
     """画面が想定どおりでなかったとき。"""
 
 
 def norm(s: str) -> str:
-    """全角→半角、空白・コロン除去。'１４００ ○' -> '1400○'"""
+    """全角→半角、空白・コロン除去。'１８３０' -> '1830'"""
     s = unicodedata.normalize("NFKC", s or "")
     return re.sub(r"[\s:：]", "", s)
 
 
+STATUSES = ("空き", "予約あり", "休館日", "保守日・主催事業", "一般開放", "雨天",
+            "受付期間外", "時間外", "取消処理中", "開放予定")
+# 例: "1月9日土曜日１８３０空き"  "1月8日金曜日夜間一般開放"
+ALT_RE = re.compile(
+    r"^(\d{1,2})月(\d{1,2})日(.)曜日(.+?)(" + "|".join(re.escape(norm(x)) for x in STATUSES) + r")$"
+)
+FREE = norm("空き")
+
+
+
 def log(msg: str) -> None:
     print(f"[{dt.datetime.now(JST):%H:%M:%S}] {msg}", flush=True)
+
+
+# ---------------------------------------------------------------- 日付の決まり
+
+def add_months(d: dt.date, n: int) -> dt.date:
+    """1か月後 = 来月の同じ日（ない日は月末）。12/25 -> 1/25、1/31 -> 2/28"""
+    m = d.month - 1 + n
+    y, m = d.year + m // 12, m % 12 + 1
+    return dt.date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
+
+
+def date_range(today: dt.date, cfg: dict) -> tuple[dt.date, dt.date]:
+    r = cfg.get("range") or {}
+    start = today + dt.timedelta(days=int(r.get("from_days", 5)))
+    if "to_days" in r:
+        end = today + dt.timedelta(days=int(r["to_days"]))
+    else:
+        end = add_months(today, int(r.get("to_months", 1)))
+    return start, end
+
+
+def is_holiday(d: dt.date) -> bool:
+    return d.isoformat() in HOLIDAYS
+
+
+def day_kind(d: dt.date, holiday_as: str) -> str:
+    """'weekend'（土日）か 'weekday'（平日）。祝日はターゲットの holiday_as に従う。"""
+    if d.weekday() >= 5:
+        return "weekend"
+    if is_holiday(d):
+        return "weekend" if holiday_as == "weekend" else "weekday"
+    return "weekday"
+
+
+def slot_list(v) -> list[str] | None:
+    """設定の時間帯。'all' なら None（全部）、書いていなければ []（その日は見ない）。"""
+    if v is None:
+        return []
+    if isinstance(v, str):
+        if v.strip() in ("all", "全部"):
+            return None
+        v = [v]
+    out = []
+    for s in v:
+        s = norm(str(s))
+        out.append(s.zfill(4) if s.isdigit() else s)  # 0900 を引用符なしで書くと 900 になる
+    return out
+
+
+def wanted_slots(t: dict, d: dt.date) -> list[str] | None:
+    kind = day_kind(d, t.get("holiday_as", "weekend"))
+    key = "weekend_slots" if kind == "weekend" else "weekday_slots"
+    return slot_list(t.get(key))
+
+
+def slot_matches(label: str, wanted: list[str] | None) -> bool:
+    if wanted is None:
+        return True
+    return any(label.startswith(w) for w in wanted)
+
+
+def pretty_slot(label: str) -> str:
+    """'1400' -> '14:00'。午前などはそのまま。"""
+    return f"{int(label[:2])}:{label[2:]}" if re.fullmatch(r"\d{4}", label) else label
+
+
+def guess_date(month: int, day: int, start: dt.date, end: dt.date) -> dt.date | None:
+    """表の「1月9日」に年を補う。調べる期間のいちばん近い年にする。"""
+    best = None
+    for y in (start.year - 1, start.year, start.year + 1):
+        try:
+            d = dt.date(y, month, day)
+        except ValueError:
+            continue
+        dist = 0 if start <= d <= end else min(abs((d - start).days), abs((d - end).days))
+        if best is None or dist < best[0]:
+            best = (dist, d)
+    return best[1] if best and best[0] <= 14 else None
 
 
 # ---------------------------------------------------------------- 画面操作の部品
@@ -77,126 +180,110 @@ def check_error_page(page: Page) -> None:
         raise FlowError(f"エラー画面: {body[:120]}")
 
 
-def click_text(page: Page, text: str) -> None:
+def click(page: Page, text: str, role: str | None = None, exact: bool = True) -> None:
     """リンクかボタンを表示文字で押して、次の画面を待つ。"""
-    loc = page.get_by_role("link", name=text, exact=True)
-    if loc.count() == 0:
-        loc = page.get_by_role("button", name=text, exact=True)
-    if loc.count() == 0:
+    loc = None
+    for r in ([role] if role else ["link", "button"]):
+        cand = page.get_by_role(r, name=text, exact=exact)
+        if cand.count():
+            loc = cand
+            break
+    if loc is None:
         raise FlowError(f"「{text}」が見つかりません（{page.title()}）")
     with page.expect_navigation(wait_until="domcontentloaded"):
         loc.first.click()
+    try:
+        page.wait_for_load_state("load", timeout=20_000)
+    except PWTimeout:
+        pass
     pause()
     check_error_page(page)
 
 
-def _move(page: Page, name: str) -> bool:
-    loc = page.get_by_role("link", name=name, exact=True)
-    if loc.count() == 0:
-        return False
-    with page.expect_navigation(wait_until="domcontentloaded"):
-        loc.first.click()
+def has_button(page: Page, text: str) -> bool:
+    return page.get_by_role("button", name=text, exact=True).count() > 0
+
+
+def at_conditions(page: Page) -> bool:
+    return "複合検索条件" in page.title()
+
+
+def open_conditions(page: Page) -> None:
+    """トップ → 予約 → 複合検索。"""
+    page.goto(TOP, wait_until="domcontentloaded")
     pause()
-    return True
-
-
-def click_list_item(page: Page, wanted: str) -> None:
-    """館・施設の一覧から名前で選ぶ。10件ずつなので、先頭まで戻ってから「次へ」をたどる。"""
-    target = norm(wanted)
-    for _ in range(5):
-        if not _move(page, "前へ"):
-            break
-    for _ in range(10):
-        for link in page.locator("main a").all():
-            if norm(link.inner_text()) == target:
-                with page.expect_navigation(wait_until="domcontentloaded"):
-                    link.click()
-                pause()
-                check_error_page(page)
-                return
-        if not _move(page, "次へ"):
-            break
-    names = [norm(a.inner_text()) for a in page.locator("main a").all()]
-    raise FlowError(f"一覧に「{wanted}」がありません。見つかったもの: {names}")
-
-
-# ---------------------------------------------------------------- 各ステップ
-
-def at_date_page(page: Page) -> bool:
-    return "期間設定" in page.title()
-
-
-def open_building(page: Page, t: dict) -> None:
-    """トップ → 施設空き状況 → 施設から → 館。施設が1つだけの館は、ここで日付画面になる。"""
-    page.goto(BASE, wait_until="domcontentloaded")
-    pause()
-    if "メニュー" not in page.title():
+    if "ふれあいネット" not in page.title():
         snap(page, "top")
         raise FlowError(f"トップ画面が開けません（タイトル: {page.title()}）")
-    click_text(page, "施設空き状況")
-    click_text(page, "施設から")
-    keyword = (t.get("keyword") or t["building"])[:5]
-    page.locator("main input[type=text], main input:not([type])").first.fill(keyword)
-    click_text(page, "検索")
-    click_list_item(page, t["building"])
+    click(page, "予約", role="link")
+    click(page, "複合検索", role="button")
+    if not at_conditions(page):
+        snap(page, "conditions")
+        raise FlowError(f"複合検索の画面になりません（タイトル: {page.title()}）")
 
 
-def open_facility(page: Page, t: dict, facility: str, from_list: bool) -> None:
-    """施設を選んで日付画面まで進む。from_list=True なら今いる施設一覧から選ぶ。"""
-    if not from_list:
-        open_building(page, t)
-        if at_date_page(page):  # 施設が1つだけの館
-            return
-    click_list_item(page, facility)
-    if not at_date_page(page):
-        snap(page, "facility")
-        raise FlowError(f"日付の画面になりません（タイトル: {page.title()}）")
+def choose_building(page: Page, building: str) -> None:
+    click(page, "館", role="button")
+    click(page, building, role="link")
+    if not at_conditions(page):
+        raise FlowError(f"館「{building}」を選べませんでした")
 
 
-def search_date(page: Page, day: dt.date) -> None:
-    """日付画面で日付を入れて検索し、空き状況の画面にする。"""
-    sels = page.locator("main select")
-    if sels.count() < 3:
-        snap(page, "date")
-        raise FlowError("日付の選択欄が見つかりません")
-    sels.nth(0).select_option(str(day.year))
-    sels.nth(1).select_option(f"{day.month:02d}")
-    sels.nth(2).select_option(f"{day.day:02d}")
-    click_text(page, "検索開始")
-    if "空き" not in page.title():
-        snap(page, "vacant")
-        raise FlowError(f"空き状況の画面になりません（タイトル: {page.title()}）")
-    if f"{day.year}年{day.month}月{day.day}日" not in norm(page.inner_text("main")):
-        snap(page, "date-mismatch")
-        raise FlowError(f"表示された日付が {day} ではありません（受付期間外の可能性）")
+def choose_facility(page: Page, facility: str | None) -> None:
+    """施設を1つ選ぶ。None なら「すべて」。"""
+    click(page, "施設", role="button")
+    if facility is None:
+        click(page, "すべて", role="link")
+    else:
+        target = norm(facility)
+        links = [a for a in page.get_by_role("link").all() if norm(a.inner_text()).endswith(target)]
+        if not links:
+            names = [norm(a.inner_text()) for a in page.locator("main a, #contents a").all()]
+            raise FlowError(f"施設「{facility}」が一覧にありません: {names[:20]}")
+        with page.expect_navigation(wait_until="domcontentloaded"):
+            links[0].click()
+        pause()
+        check_error_page(page)
+    if not at_conditions(page):
+        raise FlowError("施設を選んだあと、条件の画面に戻りません")
 
 
-def read_slots(page: Page) -> list[tuple[str, bool]]:
-    """空き情報の各行を (時間帯ラベル, 空きか) で返す。"""
-    rows = []
-    for li in page.locator("main li").all():
-        text = norm(li.inner_text())
-        if "○" in text or "×" in text:
-            label = re.sub(r"[○×△]", "", text)
-            if label and len(label) <= 12:
-                rows.append((label, "○" in text))
-    return rows
+def search_week(page: Page, start: dt.date) -> None:
+    """起点日を入れて検索し、1週間の表を出す。"""
+    page.get_by_role("combobox", name="年", exact=True).select_option(label=str(start.year))
+    page.get_by_role("combobox", name="月", exact=True).select_option(label=str(start.month))
+    page.get_by_role("combobox", name="日から", exact=True).select_option(label=str(start.day))
+    click(page, "検索開始", role="button")
+    wait_table(page)
 
 
-def wanted_free(rows: list[tuple[str, bool]], wanted: list[str]) -> list[str]:
-    """希望の時間帯のうち空いているもの。希望が空なら空いている全部。"""
-    # 0900 を引用符なしで書くと 900 になるので4桁にそろえる
-    wanted_n = [norm(w).zfill(4) if norm(w).isdigit() else norm(w) for w in wanted]
-    free = [label for label, ok in rows if ok]
-    if not wanted_n:
-        return free
-    return [label for label in free if any(label.startswith(w) for w in wanted_n)]
+def availability_table(page: Page):
+    return page.locator("table").filter(has=page.locator("caption", has_text="空き状況"))
 
 
-def pretty_slot(label: str) -> str:
-    """'1400' -> '14:00'。午前などはそのまま。"""
-    return f"{int(label[:2])}:{label[2:]}" if re.fullmatch(r"\d{4}", label) else label
+def wait_table(page: Page) -> None:
+    """「Now Loading」のあと表が出るまで待つ。"""
+    try:
+        availability_table(page).first.wait_for(timeout=30_000)
+    except PWTimeout:
+        snap(page, "no-table")
+        raise FlowError(f"空き状況の表が出ません（タイトル: {page.title()}）") from None
 
+
+def read_table(page: Page, building: str, start: dt.date, end: dt.date):
+    """今の表を読む。(施設名, [(日付, 時間帯, 状態), ...]) を返す。"""
+    table = availability_table(page).first
+    caption = norm(table.locator("caption").inner_text())
+    facility = caption.replace(norm(building), "", 1).replace("空き状況", "")
+    cells = []
+    for alt in table.locator("img[alt]").evaluate_all("els => els.map(e => e.alt)"):
+        m = ALT_RE.match(norm(alt))
+        if not m:
+            continue
+        d = guess_date(int(m.group(1)), int(m.group(2)), start, end)
+        if d:
+            cells.append((d, norm(m.group(4)), m.group(5)))
+    return facility, cells
 
 # ---------------------------------------------------------------- 通知
 
@@ -259,6 +346,62 @@ def notify(subject: str, body: str, urgent: bool = True) -> bool:
     return sent
 
 
+# ---------------------------------------------------------------- 1つの館を調べる
+
+def scan_target(page: Page, t: dict, start: dt.date, end: dt.date, weeks: int,
+                seen_cells: dict) -> list[str]:
+    """館を選んで表をたどり、seen_cells[(館, 施設, 日付)] = {時間帯: 状態} に入れる。
+    見つからなかった施設名のリストを返す。"""
+    building = t["building"]
+    facs = t.get("facilities", "all")
+    wanted = None if isinstance(facs, str) else [norm(f) for f in facs]
+    match = norm(t.get("facility_match", ""))
+
+    if not at_conditions(page):
+        open_conditions(page)
+    choose_building(page, building)
+    choose_facility(page, t["facilities"][0] if wanted else None)
+    search_week(page, start)
+
+    week = 0  # 今見ている週（0 = 起点日の週）
+    visited: list[str] = []
+    done: set[str] = set()
+    pages = 1
+    for _ in range(40):
+        fac, cells = read_table(page, building, start, end)
+        if not fac or fac in visited:  # 一周した
+            break
+        visited.append(fac)
+        want = (fac in wanted) if wanted else (match in fac)
+        if want:
+            step = "次の週" if week == 0 else "前の週"
+            for i in range(weeks):
+                if i:
+                    click(page, step, role="button")
+                    wait_table(page)
+                    pages += 1
+                    week += 1 if step == "次の週" else -1
+                    _, cells = read_table(page, building, start, end)
+                for d, slot, status in cells:
+                    if start <= d <= end:
+                        seen_cells.setdefault((building, fac, d), {})[slot] = status
+            done.add(fac)
+            log(f"  {fac}: {weeks}週ぶん読みました")
+        if wanted and set(wanted) <= done:
+            break
+        if not has_button(page, "次の施設"):
+            break
+        click(page, "次の施設", role="button")
+        wait_table(page)
+        pages += 1
+    log(f"  （この館で表を {pages} 画面見ました）")
+    click(page, "もどる", role="button")
+    missing = [f for f in (wanted or []) if f not in done]
+    if not wanted and not done:
+        missing = [f"「{t.get('facility_match', '')}」を含む施設"]
+    return missing
+
+
 # ---------------------------------------------------------------- main
 
 def main() -> int:
@@ -275,100 +418,96 @@ def main() -> int:
     notify_repeat = bool(cfg.get("notify_every_time", False))
     state = json.loads(STATE_FILE.read_text(encoding="utf-8")) if STATE_FILE.exists() else {}
     today = dt.datetime.now(JST).date()
+    start, end = date_range(today, cfg)
+    weeks = math.ceil(((end - start).days + 1) / 7)
+    log(f"調べる期間: {start} 〜 {end}（{weeks}週）")
     found, errors = [], []
+    if end > HOLIDAYS_KNOWN_UNTIL:
+        errors.append(f"{HOLIDAYS_KNOWN_UNTIL} より先の祝日が fureai.py に入っていません")
 
+    targets = [t for t in (cfg.get("targets") or []) if t.get("building")]
+    seen_cells: dict = {}
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        ctx = browser.new_context(
-            locale="ja-JP",
-            timezone_id="Asia/Tokyo",
-            viewport={"width": 390, "height": 844},
-            user_agent=(
-                "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 "
-                "(KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
-            ),
-        )
+        ctx = browser.new_context(locale="ja-JP", timezone_id="Asia/Tokyo",
+                                  viewport={"width": 1280, "height": 900})
         page = ctx.new_page()
         page.set_default_timeout(30_000)
-
         fails = 0  # 続けて失敗した回数。サイトに届かないときに何十回も試さないため
-        targets = list(cfg.get("targets") or [])
         for t in targets:
             if fails >= 3:
+                errors.append("続けて3回失敗したので、残りは調べずに終えました")
                 break
-            facilities = t.get("facilities") or ([t["facility"]] if t.get("facility") else [])
-            days = sorted(
-                {d if isinstance(d, dt.date) else dt.date.fromisoformat(str(d)) for d in t.get("dates") or []}
-            )
-            days = [d for d in days if d >= today]
-            wanted = [str(s) for s in t.get("slots") or []]
-            if not facilities or not days:
-                continue
-            log(f"■ {t.get('name', '')} {t['building']}（{len(facilities)}施設 × {len(days)}日）")
-            at_list = False  # 施設一覧の画面にいるか
-            for fac in facilities:
-                if fails >= 3:
-                    break
-                ready = False  # この施設の日付画面にいるか
-                for day in days:
-                    if fails >= 3:
-                        errors.append("続けて3回失敗したので、残りは調べずに終えました")
-                        break
-                    key = f"{t['building']}|{fac}|{day.isoformat()}"
-                    try:
-                        if not ready:
-                            open_facility(page, t, fac, from_list=at_list)
-                            ready, at_list = True, False
-                        search_date(page, day)
-                        rows = read_slots(page)
-                        log(f"  {norm(fac)} {day}: " + ", ".join(f"{l}{'○' if ok else '×'}" for l, ok in rows))
-                        free = wanted_free(rows, wanted)
-                        before = set(state.get(key, []))
-                        new = free if notify_repeat else [x for x in free if x not in before]
-                        for slot in new:
-                            found.append((t["building"], day, slot, norm(fac)))
-                        state[key] = free  # 今空いている枠（埋まれば消え、また空けば知らせる）
-                        click_text(page, "もどる")  # 日付画面へ
-                        fails = 0
-                    except (FlowError, PWTimeout) as e:
-                        snap(page, "error")
-                        log(f"  失敗: {norm(fac)} {day}: {e}")
-                        errors.append(f"{t['building']} {norm(fac)} {day}: {e}")
-                        ready = at_list = False
-                        fails += 1
-                        ctx.clear_cookies()
-                if ready:
-                    try:
-                        click_text(page, "もどる")  # 施設一覧へ（施設が1つの館では館一覧へ）
-                        at_list = "施設選択" in page.title()
-                    except (FlowError, PWTimeout):
-                        at_list = False
-            ctx.clear_cookies()
+            log(f"■ {t.get('name', '')} {t['building']}")
+            try:
+                missing = scan_target(page, t, start, end, weeks, seen_cells)
+                for m in missing:
+                    errors.append(f"{t['building']}: {m} が見つかりませんでした")
+                fails = 0
+            except (FlowError, PWTimeout) as e:
+                snap(page, "error")
+                log(f"  失敗: {e}")
+                errors.append(f"{t['building']}: {e}")
+                fails += 1
+                ctx.clear_cookies()
+                try:
+                    page.goto("about:blank")
+                except Exception:  # noqa: BLE001
+                    pass
         browser.close()
+
+    # 希望の時間帯の空きを拾う
+    by_building = {t["building"]: t for t in targets}
+    checked = 0
+    for (building, fac, d), slots in sorted(seen_cells.items(), key=lambda x: (x[0][2], x[0][0], x[0][1])):
+        t = by_building[building]
+        wanted = wanted_slots(t, d)
+        if wanted == []:
+            continue
+        checked += 1
+        free = [s for s, st in slots.items() if st == FREE and slot_matches(s, wanted)]
+        key = f"{building}|{fac}|{d.isoformat()}"
+        before = set(state.get(key, []))
+        for slot in (free if notify_repeat else [x for x in free if x not in before]):
+            found.append((building, d, slot, fac))
+        if free:
+            state[key] = free  # 今空いている枠（埋まれば消え、また空けば知らせる）
+        else:
+            state.pop(key, None)
+    log(f"希望に合う日・施設を {checked} 件見ました")
 
     # 過ぎた日の記録は消す
     state = {k: v for k, v in state.items() if k.rsplit("|", 1)[-1] >= today.isoformat()}
     STATE_FILE.parent.mkdir(exist_ok=True)
-    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                          encoding="utf-8")
 
     if found:
-        body = "希望の時間帯に空きがあります。予約はふれあいネットでご自身でどうぞ。\n"
+        lines = ["希望の時間帯に空きがあります。予約はふれあいネットでご自身でどうぞ。"]
         groups: dict[tuple, dict[str, list[str]]] = {}
         for b, day, slot, fac in found:
-            groups.setdefault((b, day), {}).setdefault(slot, []).append(fac)
-        for (b, day), slots in sorted(groups.items(), key=lambda x: (x[0][1], x[0][0])):
-            wd = "月火水木金土日"[day.weekday()]
-            body += f"\n{b} {day.month}/{day.day}({wd})\n"
-            for slot, facs in slots.items():
-                body += f"  {pretty_slot(slot)} → {'、'.join(facs)}\n"
-        body += "\nふれあいネット（スマホ画面）: " + BASE
+            groups.setdefault((day, b), {}).setdefault(slot, []).append(fac)
+        for (day, b), slots in sorted(groups.items()):
+            wd = "月火水木金土日"[day.weekday()] + ("・祝" if is_holiday(day) else "")
+            lines.append(f"\n{day.month}/{day.day}({wd}) {b}")
+            for slot in sorted(slots, key=lambda s: (not s[:1].isdigit(), s)):
+                facs = [f.replace(norm(b)[:3], "", 1) if f.startswith(norm(b)[:3]) else f
+                        for f in slots[slot]]
+                lines.append(f"  {pretty_slot(slot)} → {'、'.join(facs)}")
+        body = ""
+        for n, line in enumerate(lines):  # ntfy は4KBまでなので長すぎたら切る
+            if len((body + line).encode("utf-8")) > 3500:
+                body += f"\n…ほかにもあります（{len(lines) - n} 行ぶん省略）"
+                break
+            body += line + "\n"
+        body += "\nふれあいネット: " + BASE
         if errors:
             body += "\n\n調べられなかったもの:\n" + "\n".join(errors)
-        notify("ふれあいネット: 空きがあります", body)
+        notify(f"ふれあいネット: 空きがあります（{len(found)}件）", body)
     elif errors:
         notify("ふれあいネット: 空きを調べられませんでした", "\n".join(errors), urgent=False)
     log(f"おわり（新しい空き {len(found)} 件、エラー {len(errors)} 件）")
-    return 1 if errors and not found else 0
+    return 1 if errors and not found and not seen_cells else 0
 
 
 if __name__ == "__main__":
