@@ -1,9 +1,11 @@
 name: ふれあいネット空き通知
 
 on:
+  # ふだんは外部の cron サービス（cron-job.org など）が 7:13・15:13・21:13 に
+  # workflow_dispatch を送って起動します（README の「外部から起動する」）。
+  # 下の schedule は予備です。GitHub の定時実行は遅れたり飛んだりするので、
+  # 前の確認から6時間以内なら何もせずに終わります（外部起動と二重に調べないため）。
   schedule:
-    # 毎日 日本時間 7:13・15:13・21:13 に実行（cron は UTC。日本時間 - 9時間）
-    # 00分は GitHub が混んで遅れやすいので、13分にずらしています。それでも遅れることはあります。
     - cron: "13 22 * * *"  # 7:13 JST
     - cron: "13 6 * * *"   # 15:13 JST
     - cron: "13 12 * * *"  # 21:13 JST
@@ -28,17 +30,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 予備の定時実行を飛ばすか判断
+        id: guard
+        if: github.event_name == 'schedule'
+        run: |
+          python3 - <<'PY'
+          import datetime as dt, os, pathlib
+          p = pathlib.Path("state/last_run.txt")
+          skip = False
+          if p.exists():
+              last = dt.datetime.fromisoformat(p.read_text().strip())
+              ago = dt.datetime.now(dt.timezone.utc) - last
+              skip = ago < dt.timedelta(hours=6)
+              print(f"前の確認: {last.isoformat()}（{ago} 前）")
+          print("今回は飛ばします（外部起動で確認済み）" if skip else "今回は調べます")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"skip={'true' if skip else 'false'}\n")
+          PY
+
       - uses: actions/setup-python@v5
+        if: steps.guard.outputs.skip != 'true'
         with:
           python-version: "3.12"
           cache: pip
 
       - name: Install
+        if: steps.guard.outputs.skip != 'true'
         run: |
           pip install -r requirements.txt
           python -m playwright install --with-deps chromium
 
       - name: Run
+        if: steps.guard.outputs.skip != 'true'
         env:
           TEST_NOTIFY: ${{ github.event.inputs.test_notify }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
@@ -48,7 +71,7 @@ jobs:
         run: python fureai.py
 
       - name: 知らせた空きの記録を保存
-        if: always()
+        if: always() && steps.guard.outputs.skip != 'true'
         run: |
           if [ -n "$(git status --porcelain -- state/)" ]; then
             git config user.name "github-actions[bot]"
@@ -60,7 +83,7 @@ jobs:
           fi
 
       - name: 画面の記録（失敗時の調査用）
-        if: always()
+        if: always() && steps.guard.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: screens

@@ -40,6 +40,7 @@ BASE = "https://www.fureai-net.city.kawasaki.jp/sp/"  # 通知を押したとき
 JST = dt.timezone(dt.timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent
 STATE_FILE = ROOT / "state" / "notified.json"
+LAST_RUN_FILE = ROOT / "state" / "last_run.txt"
 ARTIFACTS = ROOT / "artifacts"
 
 # サーバーに負担をかけないよう、画面を進めるたびに少し待つ（秒）
@@ -415,6 +416,9 @@ def main() -> int:
         return 0 if ok else 1
 
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8")) or {}
+    # 予備の定時実行が二重に調べないよう、確認を始めた時刻を残す
+    LAST_RUN_FILE.parent.mkdir(exist_ok=True)
+    LAST_RUN_FILE.write_text(dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds") + "\n")
     notify_repeat = bool(cfg.get("notify_every_time", False))
     state = json.loads(STATE_FILE.read_text(encoding="utf-8")) if STATE_FILE.exists() else {}
     today = dt.datetime.now(JST).date()

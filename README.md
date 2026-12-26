@@ -72,9 +72,26 @@ targets:
    - 「トップ画面が開けません」や接続エラーなら、海外からのアクセスが断られています。その場合は家の Mac で動かす形に切り替えます。
    - 失敗したら、実行結果ページ下の **Artifacts → screens** に画面の画像が入っています。
 
+## 外部から起動する（時間どおりに動かす）
+
+GitHub の定時実行は遅れたり飛ばされたりするので、無料の cron サービス（cron-job.org）から 7:13・15:13・21:13 に「今すぐ実行」を送ります。
+GitHub 側の定時実行は予備として残してあり、前の確認から6時間以内なら何もせず終わります。
+
+1. **トークンを作る（GitHub）**: Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token
+   - Repository access: **Only select repositories** → `fureai-auto` だけ
+   - Permissions → Repository permissions → **Actions: Read and write**（ほかは触らない。Metadata: Read は自動で付きます）
+   - 有効期限を決めて作成し、表示された値をコピー（チャットには貼らないでください）
+2. **cron-job.org に登録**: アカウントを作り、CREATE CRONJOB
+   - URL: `https://api.github.com/repos/koutnkh0322-droid/fureai-auto/actions/workflows/fureai.yml/dispatches`
+   - 実行時刻: タイムゾーン Asia/Tokyo、毎日 7・15・21時の13分
+   - ADVANCED: Request method **POST**、Request body `{"ref":"main"}`
+   - Headers: `Accept: application/vnd.github+json` / `Authorization: Bearer （トークン）` / `X-GitHub-Api-Version: 2022-11-28`
+   - 保存して TEST RUN → 応答が **204** なら成功。Actions に workflow_dispatch の実行が1つ増えます。
+3. トークンの期限が切れると外部起動は止まります（予備の定時実行は動き続けます）。期限前に作り直して、cron-job.org の Authorization を差し替えてください。
+
 ## 毎日の動き
 
-- 毎日 7:13・15:13・21:13（日本時間）に実行（混雑で遅れにくいよう00分からずらしています）。時間は `.github/workflows/fureai.yml` の `cron` で変えられます（UTC 表記。日本時間 − 9 時間）。
+- 毎日 7:13・15:13・21:13（日本時間）に実行。外部の cron サービスから起動し、GitHub の定時実行は予備です（上）。時間は `.github/workflows/fureai.yml` の `cron` で変えられます（UTC 表記。日本時間 − 9 時間）。
 - 同じ空きは1回だけ知らせます（埋まってまた空けば再度）。毎回知らせてほしいときは `config.yml` の `notify_every_time` を `true` に。
 - 調べられなかったときも通知します。調べる日付は毎朝自動でずれていきます。
 - GitHub は、60日間リポジトリに変更がないと定時実行を止めます。止まったら Actions 画面から再開してください。
